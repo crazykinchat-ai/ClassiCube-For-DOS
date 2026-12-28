@@ -1,0 +1,23 @@
+name: Build ClassiCube web
+on: workflow_dispatch
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: mymindstorm/setup-emsdk@v14
+      - name: Unzip source
+        run: unzip -q '*.zip'
+      - name: Compile
+        run: |
+          cd "$(dirname "$(find . -path '*/src/World.c' | head -1)")/.."
+          make PLAT=web release
+          mkdir -p "$GITHUB_WORKSPACE/out"
+          find . -maxdepth 2 \( -name '*.js' -o -name '*.wasm' -o -name '*.html' \) -not -path './src/*' -exec cp {} "$GITHUB_WORKSPACE/out/" \;
+          ls -l "$GITHUB_WORKSPACE/out"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: classicube-web
+          path: out/
+          if-no-files-found: error
