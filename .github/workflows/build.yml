@@ -9,6 +9,128 @@ jobs:
         with:
           repository: ClassiCube/ClassiCube
       - uses: mymindstorm/setup-emsdk@v14
+      - name: Change water
+        run: |
+          python3 - <<'EOF'
+          p='src/BlockPhysics.c'
+          s=open(p,newline='').read().replace('\r\n','\n')
+          def cut(a,b,new):
+              global s
+              i=s.index(a); j=s.index(b,i); s=s[:i]+new+s[j:]
+          s=s.replace('static struct TickQueue lavaQ, waterQ;\n','static struct TickQueue lavaQ, waterQ;\n/* bits 0-2: distance from source (0 = source), bit 7: already queued */\nstatic cc_uint8* waterData;\n',1)
+          s=s.replace('\tTickQueue_Clear(&waterQ);\n','\tTickQueue_Clear(&waterQ);\n\tMem_Free(waterData);\n\twaterData = World.Blocks ? (cc_uint8*)Mem_AllocCleared(World.Width * World.Height * World.Length, 1, "water levels") : NULL;\n',1)
+          cut('static void Physics_PlaceWater(','static void Physics_PlaceSponge(','''#define IS_WATER(b) ((b) == BLOCK_WATER || (b) == BLOCK_STILL_WATER)
+          static void Water_Wake(int index) {
+          	if (!waterData || !IS_WATER(World.Blocks[index]) || (waterData[index] & 0x80)) return;
+          	waterData[index] |= 0x80;
+          	TickQueue_Enqueue(&waterQ, PHYSICS_WATER_DELAY | index);
+          }
+
+          static void Water_WakeAround(int x, int y, int z, int index) {
+          	if (x > 0)          Water_Wake(index - 1);
+          	if (x < World.MaxX) Water_Wake(index + 1);
+          	if (z > 0)          Water_Wake(index - World.Width);
+          	if (z < World.MaxZ) Water_Wake(index + World.Width);
+          	if (y > 0)          Water_Wake(index - World.OneY);
+          	if (y < World.MaxY) Water_Wake(index + World.OneY);
+          }
+
+          static void Physics_PlaceWater(int index, BlockID block) {
+          	if (!waterData) return;
+          	waterData[index] &= 0x80;
+          	Water_Wake(index);
+          }
+
+          static void Physics_ActivateWater(int index, BlockID block) { Water_Wake(index); }
+
+          static void Water_Flow(int index, int x, int y, int z, int level) {
+          	BlockID block = World.Blocks[index];
+          	int xx, yy, zz;
+          	if (block == BLOCK_LAVA || block == BLOCK_STILL_LAVA) {
+          		Game_UpdateBlock(x, y, z, BLOCK_STONE);
+          		return;
+          	}
+          	if (IS_WATER(block) || Blocks.Draw[block] != DRAW_GAS) return;
+
+          	for (yy = y - 2; yy <= y + 2; yy++)
+          		for (zz = z - 2; zz <= z + 2; zz++)
+          			for (xx = x - 2; xx <= x + 2; xx++) {
+          				if (World_Contains(xx, yy, zz) && World_GetBlock(xx, yy, zz) == BLOCK_SPONGE) return;
+          			}
+
+          	Game_UpdateBlock(x, y, z, BLOCK_WATER);
+          	waterData[index] = level;
+          	Water_Wake(index);
+          }
+
+          static void Water_Update(int index) {
+          	static const int DX[4] = { -1, 1, 0, 0 }, DZ[4] = { 0, 0, -1, 1 };
+          	int x, y, z, i, other, level, best = 8, sources = 0;
+          	BlockID below = BLOCK_STONE;
+          	World_Unpack(index, x, y, z);
+          	level = waterData[index] & 7;
+          	if (y > 0) below = World.Blocks[index - World.OneY];
+
+          	if (level) {
+          		for (i = 0; i < 4; i++) {
+          			if (!World_Contains(x + DX[i], y, z + DZ[i])) continue;
+          			other = World_Pack(x + DX[i], y, z + DZ[i]);
+          			if (!IS_WATER(World.Blocks[other])) continue;
+          			if (!(waterData[other] & 7)) sources++;
+          			best = min(best, (waterData[other] & 7) + 1);
+          		}
+          		if (y < World.MaxY && IS_WATER(World.Blocks[index + World.OneY])) best = 1;
+          		/* two neighbouring sources make a new source */
+          		if (sources >= 2 && below != BLOCK_AIR && !(IS_WATER(below) && (waterData[index - World.OneY] & 7))) best = 0;
+
+          		if (best > 7) {
+          			waterData[index] = 0;
+          			Game_UpdateBlock(x, y, z, BLOCK_AIR);
+          			Water_WakeAround(x, y, z, index);
+          			return;
+          		}
+          		if (best != level) {
+          			waterData[index] = best; level = best;
+          			Water_WakeAround(x, y, z, index);
+          		}
+          	}
+
+          	if (y > 0) {
+          		Water_Flow(index - World.OneY, x, y - 1, z, 1);
+          		below = World.Blocks[index - World.OneY];
+          		/* falling water doesn't also spread sideways */
+          		if (level && IS_WATER(below)) return;
+          		if (!level && below == BLOCK_WATER && (waterData[index - World.OneY] & 7)) return;
+          	}
+          	if (level >= 7) return;
+          	for (i = 0; i < 4; i++) {
+          		if (!World_Contains(x + DX[i], y, z + DZ[i])) continue;
+          		Water_Flow(World_Pack(x + DX[i], y, z + DZ[i]), x + DX[i], y, z + DZ[i], level + 1);
+          	}
+          }
+
+          static void Physics_TickWater(void) {
+          	int i, count = waterQ.count;
+          	for (i = 0; i < count; i++) {
+          		int index;
+          		if (Physics_CheckItem(&waterQ, &index)) {
+          			if (!waterData) continue;
+          			waterData[index] &= 0x7F;
+          			if (IS_WATER(World.Blocks[index])) Water_Update(index);
+          		}
+          	}
+          }
+
+
+          ''')
+          def swap(a,b):
+              global s
+              assert a in s,a; s=s.replace(a,b)
+          swap('Physics.OnActivate[BLOCK_WATER]       = Physics.OnPlace[BLOCK_WATER];','Physics.OnPlace[BLOCK_STILL_WATER]    = Physics_PlaceWater;\n\tPhysics.OnActivate[BLOCK_WATER]       = Physics_ActivateWater;')
+          swap('Physics.OnActivate[BLOCK_STILL_WATER] = Physics.OnPlace[BLOCK_WATER];','Physics.OnActivate[BLOCK_STILL_WATER] = Physics_ActivateWater;')
+          assert 'waterData[index] = level;' in s and 'Mem_AllocCleared' in s
+          open(p,'w').write(s)
+          EOF
       - name: Compile
         run: |
           make PLAT=web release
